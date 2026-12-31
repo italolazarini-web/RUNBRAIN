@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
-import { useGameStore } from './store';
+import { useGameStore, BASE_SPEED } from './store';
 import { ItemModel } from './itemModels';
 import { emitGlitterBurst, emitParticleBurst } from './particles';
 import { soundEngine } from './audio';
 import { createContactShadowTexture } from './textures';
+import { getTrackBendOffset, getTrackTangentPitch, getTrackTangentYaw } from './trackCurve';
 import { LANE_WIDTH, PlayerPhysicsState } from './types';
 
 const SPAWN_DISTANCE = -82;
@@ -80,11 +81,11 @@ export function ObstacleManager({ playerStateRef }: ObstacleManagerProps) {
 
   useFrame((_, rawDelta) => {
     const state = useGameStore.getState();
-    if (!state.isPlaying || state.isGameOver || state.isPaused) return;
-    const delta = Math.min(rawDelta, 0.05);
+    if (!state.isPlaying || state.isGameOver || state.isPaused || state.isCrashing) return;
+    const delta = Math.min(rawDelta, 0.05) * state.timeScale;
 
-    // Dynamic spacing scales mildly with speed so reaction time always remains fair!
-    const spacing = 19.5 + (state.speed - 18) * 0.42;
+    // Dynamic spacing scales gently with speed so reaction time always remains fair!
+    const spacing = 18.5 + Math.max(0, state.speed - BASE_SPEED) * 0.45;
     spawnAccumRef.current += state.speed * delta;
     if (spawnAccumRef.current >= spacing) {
       spawnAccumRef.current = 0;
@@ -281,12 +282,22 @@ function EntityMesh({ data, playerStateRef, shadowTex }: EntityMeshProps) {
 
     const game = useGameStore.getState();
     if (!game.isPlaying || game.isGameOver || game.isPaused) return;
-    const delta = Math.min(rawDelta, 0.05);
+    const delta = Math.min(rawDelta, 0.05) * game.timeScale;
 
     // Swept Z movement (prevZ -> currZ prevents tunneling at high speed!)
-    data.prevZ = data.z;
-    data.z += game.speed * delta;
-    group.position.z = data.z;
+    if (!game.isCrashing) {
+      data.prevZ = data.z;
+      data.z += game.speed * delta;
+    } else {
+      // Creep forward dramatically in slow-motion during the crash finale
+      data.z += game.speed * delta * 0.25;
+    }
+
+    // Apply shared curved/sloped track visual offset & tangent rotation!
+    const obsBaseX = data.lane * LANE_WIDTH;
+    const { dx, dy } = getTrackBendOffset(data.z);
+    group.position.set(obsBaseX + dx, dy, data.z);
+    group.rotation.set(getTrackTangentPitch(data.z), getTrackTangentYaw(data.z), 0);
 
     // Individual idle animations for collectibles
     if (spinRef.current) {
@@ -299,9 +310,11 @@ function EntityMesh({ data, playerStateRef, shadowTex }: EntityMeshProps) {
       }
     }
 
+    if (game.isCrashing) return;
+
     // === ACCURATE 3D SWEPT AABB COLLISION DETECTION ===
     const p = playerStateRef.current;
-    const obsX = data.lane * LANE_WIDTH;
+    const obsX = obsBaseX;
 
     // 1. Z-axis swept overlap (never collides with an obstacle already passed behind player!)
     const zMin = Math.min(data.prevZ, data.z) - data.halfD;
@@ -336,17 +349,21 @@ function EntityMesh({ data, playerStateRef, shadowTex }: EntityMeshProps) {
     if (!isItem && !game.isSpecialActive && p.invulnTimer > 0) return;
 
     // === COLLISION CONFIRMED! ===
-    data.collected = true;
-    group.visible = false;
+    const isFatalHit = !isItem && !game.isSpecialActive && game.lives <= 1;
+
+    if (!isFatalHit) {
+      data.collected = true;
+      group.visible = false;
+    }
 
     if (data.type === 'coin') {
       soundEngine.playCoin();
       if (game.isSpecialActive) {
-        emitGlitterBurst(obsX, data.yOffset, data.z, 22);
+        emitGlitterBurst(obsX + dx, data.yOffset + dy, data.z, 22);
       } else {
         emitParticleBurst({
-          x: obsX,
-          y: data.yOffset,
+          x: obsX + dx,
+          y: data.yOffset + dy,
           z: data.z,
           color: '#fde047',
           count: 14,
@@ -359,11 +376,11 @@ function EntityMesh({ data, playerStateRef, shadowTex }: EntityMeshProps) {
       soundEngine.playPositive();
       const label = data.itemType ? POSITIVE_LABELS[data.itemType] ?? data.itemType : 'Hábito';
       if (game.isSpecialActive) {
-        emitGlitterBurst(obsX, data.yOffset, data.z, 28);
+        emitGlitterBurst(obsX + dx, data.yOffset + dy, data.z, 28);
       } else {
         emitParticleBurst({
-          x: obsX,
-          y: data.yOffset,
+          x: obsX + dx,
+          y: data.yOffset + dy,
           z: data.z,
           color: '#34d399',
           count: 18,
@@ -375,14 +392,14 @@ function EntityMesh({ data, playerStateRef, shadowTex }: EntityMeshProps) {
     } else if (data.type === 'negative_item') {
       if (game.isSpecialActive) {
         soundEngine.playGlitterSmash();
-        emitGlitterBurst(obsX, data.yOffset, data.z, 44);
+        emitGlitterBurst(obsX + dx, data.yOffset + dy, data.z, 44);
         game.smashObstacle('Purpurina! +20 CRIVOS');
       } else {
         soundEngine.playNegative();
         const label = data.itemType ? NEGATIVE_LABELS[data.itemType] ?? data.itemType : 'Hábito';
         emitParticleBurst({
-          x: obsX,
-          y: data.yOffset,
+          x: obsX + dx,
+          y: data.yOffset + dy,
           z: data.z,
           color: '#f43f5e',
           count: 16,
@@ -394,10 +411,14 @@ function EntityMesh({ data, playerStateRef, shadowTex }: EntityMeshProps) {
     } else {
       if (game.isSpecialActive) {
         soundEngine.playGlitterSmash();
-        emitGlitterBurst(obsX, Math.max(0.9, data.minY + 0.6), data.z, 48);
+        emitGlitterBurst(obsX + dx, Math.max(0.9, data.minY + 0.6) + dy, data.z, 48);
         game.smashObstacle('Quebrou! +20 CRIVOS');
       } else {
-        soundEngine.playHit();
+        if (isFatalHit) {
+          soundEngine.playCrashSplat();
+        } else {
+          soundEngine.playHit();
+        }
         const label =
           data.type === 'low_barrier'
             ? 'Tropeço! Pule (↑)'

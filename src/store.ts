@@ -6,11 +6,12 @@ export const MAX_STAGE = 7;
 export const MAX_LIVES = 5;
 export const STARTING_LIVES = 3;
 export const LIFE_COST = 20;
-export const STARTING_SCORE = 8; // Starts very small at Stage 1 (just a few miolos)
-export const BASE_SPEED = 18;
-export const MAX_SPEED = 42;
-export const SPECIAL_SPEED_BONUS = 17;
+export const STARTING_SCORE = 8; // Starts very small at Stage 1 (just a few miolos, small legs & all)
+export const BASE_SPEED = 12.2; // Gentle start; takes much longer to get fast
+export const MAX_SPEED = 36;
+export const SPECIAL_SPEED_BONUS = 14;
 export const SPECIAL_DURATION = 6.5; // seconds
+export const CRASH_DURATION = 1.65; // Real-time slow-motion crash duration before Game Over
 
 export type FeedbackTone = 'positive' | 'negative' | 'coin' | 'stage' | 'life' | 'hit' | 'special';
 
@@ -40,10 +41,10 @@ export const STAGE_LABELS = [
   'Primeiros Miolos',
   'Mente em Crescimento',
   'Cérebro Grande',
-  'Brilho Criativo',
-  'Mente Luminosa',
+  'Mente Firme',
+  'Mente Ágil',
   'Inteligência Pura',
-  'Gênio Radiante',
+  'Gênio Criativo',
 ] as const;
 
 let feedbackIdCounter = 0;
@@ -69,6 +70,11 @@ interface GameState {
   isPlaying: boolean;
   isGameOver: boolean;
   isPaused: boolean;
+  isCrashing: boolean;
+  crashTimer: number; // Real unscaled seconds elapsed in slow-mo crash
+  crashReason: string;
+  timeScale: number; // 1.0 normally, ~0.18 in slow-mo crash
+  shrinkPenalty: number; // 0..0.48 — shrinks the entire brain character on mistakes!
   score: number; // CRIVOS
   bestScore: number;
   lives: number;
@@ -97,6 +103,8 @@ interface GameState {
   message: string | null;
 
   startGame: () => void;
+  triggerCrash: (reason: string) => void;
+  advanceCrash: (rawDelta: number) => void;
   endGame: () => void;
   togglePause: () => void;
   toggleMute: () => void;
@@ -115,6 +123,11 @@ export const useGameStore = create<GameState>((set, get) => ({
   isPlaying: false,
   isGameOver: false,
   isPaused: false,
+  isCrashing: false,
+  crashTimer: 0,
+  crashReason: '',
+  timeScale: 1,
+  shrinkPenalty: 0,
   score: STARTING_SCORE,
   bestScore: typeof window !== 'undefined' ? loadBestScore() : 0,
   lives: STARTING_LIVES,
@@ -146,6 +159,11 @@ export const useGameStore = create<GameState>((set, get) => ({
       isPlaying: true,
       isGameOver: false,
       isPaused: false,
+      isCrashing: false,
+      crashTimer: 0,
+      crashReason: '',
+      timeScale: 1,
+      shrinkPenalty: 0,
       score: STARTING_SCORE,
       lives: STARTING_LIVES,
       coins: 0,
@@ -167,6 +185,39 @@ export const useGameStore = create<GameState>((set, get) => ({
       message: null,
     }),
 
+  triggerCrash: (reason) => {
+    const s = get();
+    if (s.isCrashing || s.isGameOver) return;
+    const nextBest = Math.max(s.bestScore, s.score);
+    if (nextBest > s.bestScore) saveBestScore(nextBest);
+    set({
+      isCrashing: true,
+      crashTimer: 0,
+      crashReason: reason,
+      timeScale: 0.16,
+      lives: 0,
+      isSpecialActive: false,
+      specialTimeLeft: 0,
+      specialCharge: 0,
+      cleanStreak: 0,
+      hitFlash: s.hitFlash + 1,
+      bestScore: nextBest,
+      feedback: { id: ++feedbackIdCounter, text: reason, tone: 'hit' },
+      message: reason,
+    });
+  },
+
+  advanceCrash: (rawDelta) => {
+    const s = get();
+    if (!s.isCrashing || s.isGameOver) return;
+    const nextTimer = s.crashTimer + rawDelta;
+    if (nextTimer >= CRASH_DURATION) {
+      get().endGame();
+    } else {
+      set({ crashTimer: nextTimer });
+    }
+  },
+
   endGame: () => {
     const { score, bestScore } = get();
     const nextBest = Math.max(bestScore, score);
@@ -175,6 +226,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       isPlaying: false,
       isGameOver: true,
       isPaused: false,
+      isCrashing: false,
+      crashTimer: 0,
+      timeScale: 1,
       isSpecialActive: false,
       specialTimeLeft: 0,
       bestScore: nextBest,
@@ -243,12 +297,15 @@ export const useGameStore = create<GameState>((set, get) => ({
       stage,
       highestStage,
       bestScore,
-      endGame,
       hitFlash,
       respawnCount,
       isSpecialActive,
       specialCharge,
+      shrinkPenalty,
+      isCrashing,
     } = get();
+
+    if (isCrashing) return;
 
     // During Special, negative items are smashed with glitter & bonus points!
     if (amount < 0 && isSpecialActive) {
@@ -265,18 +322,25 @@ export const useGameStore = create<GameState>((set, get) => ({
     let newRespawn = respawnCount;
     let newCharge = specialCharge;
     let newStreak = get().cleanStreak;
+    let newShrink = shrinkPenalty;
     let resolvedTone: FeedbackTone = tone ?? (effectiveAmount >= 0 ? 'positive' : 'negative');
     let text =
       amount > 0 && isSpecialActive && label
         ? `${label.replace(`+${amount}`, `+${effectiveAmount}`)}`
         : label ?? (effectiveAmount >= 0 ? `+${effectiveAmount} CRIVOS` : `${effectiveAmount} CRIVOS`);
 
-    if (effectiveAmount > 0 && !isSpecialActive) {
-      newCharge = Math.min(100, specialCharge + 14);
+    if (effectiveAmount > 0) {
+      // Positive habits help the brain recover its full size!
+      newShrink = Math.max(0, shrinkPenalty - 0.08);
+      if (!isSpecialActive) {
+        newCharge = Math.min(100, specialCharge + 14);
+      }
     } else if (effectiveAmount < 0 && !isSpecialActive) {
-      // Making a mistake resets the clean streak and drains part of special charge
+      // Mistakes visibly shrink the brain, reset clean streak, and drain special charge!
       newStreak = 0;
       newCharge = Math.max(0, specialCharge - 30);
+      newShrink = Math.min(0.46, shrinkPenalty + 0.11);
+      text = `${text} · Encolheu!`;
     }
 
     if (newScore <= 0) {
@@ -286,26 +350,19 @@ export const useGameStore = create<GameState>((set, get) => ({
       newStreak = 0;
       newCharge = 0;
       if (newLives <= 0) {
-        const nextBest = Math.max(bestScore, score);
-        if (nextBest > bestScore) saveBestScore(nextBest);
         set({
           score: 0,
-          lives: 0,
           stage: 1,
-          specialCharge: 0,
-          cleanStreak: 0,
-          hitFlash: newHitFlash,
+          shrinkPenalty: 0.46,
           respawnCount: newRespawn,
-          bestScore: nextBest,
-          feedback: { id: ++feedbackIdCounter, text: 'Energia zerada!', tone: 'hit' },
-          message: 'Energia zerada!',
         });
-        endGame();
+        get().triggerCrash('Energia zerada!');
         return;
       }
       newScore = STARTING_SCORE;
+      newShrink = Math.min(0.46, shrinkPenalty + 0.16);
       resolvedTone = 'hit';
-      text = 'CRIVOS zerou! -1 Vida';
+      text = 'Encolheu demais! -1 Vida';
     }
 
     const newStage = computeBrainStage(newScore);
@@ -330,12 +387,13 @@ export const useGameStore = create<GameState>((set, get) => ({
       respawnCount: newRespawn,
       specialCharge: newCharge,
       cleanStreak: newStreak,
+      shrinkPenalty: triggeredSpecial ? 0 : newShrink,
       isSpecialActive: triggeredSpecial ? true : isSpecialActive,
       specialTimeLeft: triggeredSpecial ? SPECIAL_DURATION : get().specialTimeLeft,
       specialActivatedCount: triggeredSpecial
         ? get().specialActivatedCount + 1
         : get().specialActivatedCount,
-      speed: triggeredSpecial ? Math.min(58, get().baseSpeed + SPECIAL_SPEED_BONUS) : get().speed,
+      speed: triggeredSpecial ? Math.min(48, get().baseSpeed + SPECIAL_SPEED_BONUS) : get().speed,
       stageEvent: nextStageEvent,
       feedback: {
         id: ++feedbackIdCounter,
@@ -347,7 +405,18 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   addCoin: (value = 1) => {
-    const { coins, totalCoinsCollected, score, stage, highestStage, bestScore, isSpecialActive, specialCharge } = get();
+    const {
+      coins,
+      totalCoinsCollected,
+      score,
+      stage,
+      highestStage,
+      bestScore,
+      isSpecialActive,
+      specialCharge,
+      isCrashing,
+    } = get();
+    if (isCrashing) return;
     const newCoins = coins + value;
     const newTotal = totalCoinsCollected + value;
     const bonusCrivos = isSpecialActive ? 12 : 5;
@@ -381,7 +450,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       specialActivatedCount: triggeredSpecial
         ? get().specialActivatedCount + 1
         : get().specialActivatedCount,
-      speed: triggeredSpecial ? Math.min(58, get().baseSpeed + SPECIAL_SPEED_BONUS) : get().speed,
+      speed: triggeredSpecial ? Math.min(48, get().baseSpeed + SPECIAL_SPEED_BONUS) : get().speed,
       stageEvent: nextStageEvent,
       feedback: {
         id: ++feedbackIdCounter,
@@ -393,14 +462,15 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   buyLife: () => {
-    const { coins, lives, maxLives, lifeCost, isPlaying, isGameOver } = get();
-    if (!isPlaying || isGameOver) return false;
+    const { coins, lives, maxLives, lifeCost, isPlaying, isGameOver, isCrashing } = get();
+    if (!isPlaying || isGameOver || isCrashing) return false;
     if (coins < lifeCost || lives >= maxLives) return false;
 
     const text = '+1 Vida extra!';
     set({
       coins: coins - lifeCost,
       lives: lives + 1,
+      shrinkPenalty: Math.max(0, get().shrinkPenalty - 0.16),
       feedback: { id: ++feedbackIdCounter, text, tone: 'life' },
       message: text,
     });
@@ -408,7 +478,8 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   loseLife: (reason = 'Impacto! -1 Vida') => {
-    const { lives, score, bestScore, hitFlash, respawnCount, endGame, isSpecialActive } = get();
+    const { lives, score, hitFlash, respawnCount, isSpecialActive, isCrashing, shrinkPenalty } = get();
+    if (isCrashing) return;
     // Completely immune while Special is active!
     if (isSpecialActive) {
       get().smashObstacle('Quebrou! +20 CRIVOS');
@@ -416,35 +487,27 @@ export const useGameStore = create<GameState>((set, get) => ({
     }
 
     const newLives = lives - 1;
-    const reducedScore = Math.max(STARTING_SCORE, Math.floor(score * 0.72));
+    const reducedScore = Math.max(STARTING_SCORE, Math.floor(score * 0.7));
     const newStage = computeBrainStage(reducedScore);
 
     if (newLives <= 0) {
-      const nextBest = Math.max(bestScore, score);
-      if (nextBest > bestScore) saveBestScore(nextBest);
       set({
-        lives: 0,
-        score: 0,
-        stage: 1,
-        specialCharge: 0,
-        cleanStreak: 0,
-        hitFlash: hitFlash + 1,
+        score: reducedScore,
+        stage: newStage,
         respawnCount: respawnCount + 1,
-        bestScore: nextBest,
-        feedback: { id: ++feedbackIdCounter, text: reason, tone: 'hit' },
-        message: reason,
       });
-      endGame();
+      get().triggerCrash(reason);
     } else {
       set({
         lives: newLives,
         score: reducedScore,
         stage: newStage,
+        shrinkPenalty: Math.min(0.46, shrinkPenalty + 0.16), // Visibly shrinks before dying!
         specialCharge: 0, // Mistake resets Special buildup!
         cleanStreak: 0,
         hitFlash: hitFlash + 1,
         respawnCount: respawnCount + 1,
-        feedback: { id: ++feedbackIdCounter, text: reason, tone: 'hit' },
+        feedback: { id: ++feedbackIdCounter, text: `${reason} · Encolheu!`, tone: 'hit' },
         message: reason,
       });
     }
@@ -452,8 +515,10 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   updateDistance: (delta) =>
     set((state) => {
+      if (state.isCrashing) return {};
       const nextDist = state.distance + delta * state.speed;
-      const baseSpeed = Math.min(MAX_SPEED, BASE_SPEED + Math.sqrt(nextDist) * 0.42);
+      // Much slower, gentler speed ramp so it takes significantly longer to get fast!
+      const baseSpeed = Math.min(MAX_SPEED, BASE_SPEED + Math.sqrt(nextDist) * 0.24);
 
       if (state.isSpecialActive) {
         const nextLeft = Math.max(0, state.specialTimeLeft - delta);
@@ -462,7 +527,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         return {
           distance: nextDist,
           baseSpeed,
-          speed: Math.min(58, baseSpeed + speedBoost),
+          speed: Math.min(48, baseSpeed + speedBoost),
           specialTimeLeft: nextLeft,
           isSpecialActive: active,
           specialCharge: active ? (nextLeft / SPECIAL_DURATION) * 100 : 0,
@@ -476,9 +541,10 @@ export const useGameStore = create<GameState>((set, get) => ({
         return {
           distance: nextDist,
           baseSpeed,
-          speed: Math.min(58, baseSpeed + SPECIAL_SPEED_BONUS),
+          speed: Math.min(48, baseSpeed + SPECIAL_SPEED_BONUS),
           cleanStreak: nextStreak,
           specialCharge: 100,
+          shrinkPenalty: 0,
           isSpecialActive: true,
           specialTimeLeft: SPECIAL_DURATION,
           specialActivatedCount: state.specialActivatedCount + 1,

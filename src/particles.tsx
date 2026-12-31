@@ -1,6 +1,7 @@
 import React, { useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { useGameStore } from './store';
 
 export interface ParticleBurstEvent {
   x: number;
@@ -107,7 +108,8 @@ export function ParticleSystem() {
   useFrame((state, rawDelta) => {
     const mesh = meshRef.current;
     if (!mesh) return;
-    const delta = Math.min(rawDelta, 0.05);
+    const game = useGameStore.getState();
+    const delta = Math.min(rawDelta, 0.05) * game.timeScale;
     const now = state.clock.elapsedTime;
 
     while (pendingBursts.length > 0) {

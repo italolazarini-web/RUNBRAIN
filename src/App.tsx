@@ -46,6 +46,8 @@ export default function App() {
     stage,
     highestStage,
     muted,
+    isCrashing,
+    hitFlash,
     specialCharge,
     isSpecialActive,
     specialTimeLeft,
@@ -177,6 +179,14 @@ export default function App() {
       {/* === ACTIVE GAMEPLAY HUD (Translucent dark rgba surfaces — zero backdrop-blur over WebGL) === */}
       {isPlaying && !isGameOver && (
         <>
+          {/* Dramatic crimson impact tint during slow-motion crash finale */}
+          {isCrashing && (
+            <div
+              key={`crash-${hitFlash}`}
+              className="absolute inset-0 pointer-events-none z-10 bg-[radial-gradient(circle_at_center,rgba(225,29,72,0.06)_30%,rgba(190,18,60,0.48)_100%)]"
+            />
+          )}
+
           {/* Top Bar */}
           <div className="absolute top-0 left-0 w-full p-4 sm:p-5 flex justify-between items-start gap-4 pointer-events-none z-20">
             {/* Top-Left: Lives (up to 5) + Coins + Extra Life Exchange */}

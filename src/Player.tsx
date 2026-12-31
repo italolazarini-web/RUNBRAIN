@@ -190,9 +190,6 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
   const rightArmRef = useRef<THREE.Group>(null);
   const shadowRef = useRef<THREE.Mesh>(null);
   const ring1Ref = useRef<THREE.Mesh>(null);
-  const ring2Ref = useRef<THREE.Mesh>(null);
-  const ring3Ref = useRef<THREE.Mesh>(null);
-  const orbsRef = useRef<THREE.Group>(null);
   const specialAuraRef = useRef<THREE.Mesh>(null);
 
   const stage = useGameStore((s) => s.stage);
@@ -205,7 +202,7 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
   const bumpTex = useMemo(() => createBrainBumpTexture(), []);
   const shadowTex = useMemo(() => createContactShadowTexture(), []);
 
-  // Pre-build 7 radiant PBR physical materials tuned for each brain stage
+  // Pre-build 7 balanced anatomical PBR materials (subtle sheen, never blindingly glowing)
   const stageMaterials = useMemo(
     () =>
       stages.map(
@@ -213,16 +210,16 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
           new THREE.MeshPhysicalMaterial({
             vertexColors: true,
             bumpMap: bumpTex,
-            bumpScale: 0.016 + st.spec.stage * 0.0045,
+            bumpScale: 0.018 + st.spec.stage * 0.0045,
             roughness: st.spec.roughness,
-            metalness: st.spec.stage >= 5 ? 0.16 : 0.05,
+            metalness: st.spec.stage >= 6 ? 0.08 : 0.03,
             clearcoat: st.spec.clearcoat,
-            clearcoatRoughness: Math.max(0.08, 0.42 - st.spec.stage * 0.05),
+            clearcoatRoughness: Math.max(0.14, 0.44 - st.spec.stage * 0.04),
             emissive: st.spec.emissiveColor,
             emissiveIntensity: st.spec.emissiveIntensity,
-            sheen: 0.55,
-            sheenRoughness: 0.45,
-            sheenColor: new THREE.Color('#ffe4f0'),
+            sheen: 0.4,
+            sheenRoughness: 0.55,
+            sheenColor: new THREE.Color('#ffd9e8'),
           })
       ),
     [stages, bumpTex]
@@ -265,10 +262,12 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
     hitStumbleTimer: 0,
     invulnTimer: 0,
     evolvePop: 0,
+    smoothBodyScale: 0.46,
     lastStage: 1,
     lastHitFlash: 0,
     lastRespawn: 0,
     lastSpecial: false,
+    splatBurstFired: false,
     jumpBuffer: 0,
     glitterTrailTimer: 0,
   });
@@ -292,8 +291,10 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
       p.hitStumbleTimer = 0;
       p.invulnTimer = 0;
       p.evolvePop = 0;
+      p.smoothBodyScale = 0.46; // Starts genuinely tiny as a whole!
       p.lastStage = 1;
       p.lastSpecial = false;
+      p.splatBurstFired = false;
       p.jumpBuffer = 0;
 
       playerStateRef.current.x = 0;
@@ -312,7 +313,7 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
     if (isSpecialActive && !p.lastSpecial && isPlaying) {
       p.evolvePop = 1.0;
       soundEngine.playSpecialStart();
-      emitGlitterBurst(p.x, p.y + 1.0, 0, 42);
+      emitGlitterBurst(p.x, p.y + 0.9, 0, 38);
     }
     p.lastSpecial = isSpecialActive;
   }, [isSpecialActive, isPlaying, previewMode]);
@@ -326,12 +327,12 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
       soundEngine.playStageUp();
       emitParticleBurst({
         x: p.x,
-        y: p.y + 1.05,
+        y: p.y + 0.95,
         z: 0,
-        color: stage >= 5 ? '#fde047' : '#f472b6',
-        count: 30,
-        speed: 6.2,
-        size: 1.4,
+        color: stage >= 6 ? '#fde047' : '#f472b6',
+        count: 22,
+        speed: 5.5,
+        size: 1.2,
       });
     }
     p.lastStage = stage;
@@ -344,28 +345,28 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
     if (hitFlash > p.lastHitFlash) {
       p.hitStumbleTimer = 0.42;
       p.invulnTimer = 1.45;
-      p.squashY = 0.72;
+      p.squashY = 0.7;
       p.squashXZ = 1.24;
       emitParticleBurst({
         x: p.x,
-        y: p.y + 0.9,
+        y: p.y + 0.85,
         z: 0,
         color: '#ef4444',
-        count: 22,
-        speed: 5.2,
-        size: 1.2,
+        count: 18,
+        speed: 5.0,
+        size: 1.1,
       });
     }
     p.lastHitFlash = hitFlash;
     p.lastRespawn = respawnCount;
   }, [hitFlash, respawnCount, previewMode]);
 
-  // Keyboard controls
+  // Keyboard controls (identical controls regardless of curves/slopes!)
   useEffect(() => {
     if (previewMode) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const state = useGameStore.getState();
-      if (!state.isPlaying || state.isGameOver || state.isPaused) return;
+      if (!state.isPlaying || state.isGameOver || state.isPaused || state.isCrashing) return;
 
       const p = phys.current;
       switch (e.key) {
@@ -397,8 +398,8 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
             p.isSliding = false;
             p.slideTimer = 0;
             p.fastFall = false;
-            p.squashY = 1.26;
-            p.squashXZ = 0.82;
+            p.squashY = 1.24;
+            p.squashXZ = 0.84;
             soundEngine.playJump();
           } else {
             p.jumpBuffer = 0.16;
@@ -418,7 +419,7 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
             p.isSliding = true;
             p.slideTimer = SLIDE_DURATION;
             p.squashY = 0.72;
-            p.squashXZ = 1.22;
+            p.squashXZ = 1.2;
             soundEngine.playSlide();
           } else {
             p.slideTimer = Math.max(p.slideTimer, 0.35);
@@ -436,12 +437,12 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
   const activeMat = stageMaterials[currentStageIndex];
   const spec = activeBuilt.spec;
 
-  // Dynamic leg length keeps brain anchored comfortably above the track while evolving through 7 sizes
-  const legLength = 0.34 + spec.scale * 0.18;
-  const brainCenterOffset = legLength + 0.36 * spec.scale;
+  // Fixed rig proportions so uniform bodyScale keeps sneakers perfectly flush on the floor at ALL sizes!
+  const LEG_LENGTH = 0.5;
+  const BRAIN_CENTER_Y = LEG_LENGTH + 0.36;
 
   useFrame((state, rawDelta) => {
-    const delta = Math.min(rawDelta, 0.05);
+    const rawClamped = Math.min(rawDelta, 0.05);
     const root = rootRef.current;
     const pivot = bodyPivotRef.current;
     const brain = brainClusterRef.current;
@@ -449,15 +450,18 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
 
     const p = phys.current;
     const game = useGameStore.getState();
+    const delta = rawClamped * game.timeScale;
 
     // Preview mode on start screen: lively jogging showcase displaying the Stage 3 big brain & Nike sneakers!
     if (previewMode) {
       const t = state.clock.elapsedTime;
-      p.runPhase += delta * 9.5;
-      const bounce = Math.abs(Math.sin(p.runPhase)) * 0.08;
+      p.runPhase += rawClamped * 9.0;
+      const bounce = Math.abs(Math.sin(p.runPhase)) * 0.07;
       root.position.set(0, 0, 1.5);
       pivot.position.y = bounce;
-      pivot.rotation.set(0.08, Math.PI + Math.sin(t * 0.65) * 0.62, Math.sin(p.runPhase) * 0.05);
+      pivot.scale.setScalar(1.0);
+      pivot.rotation.set(0.08, Math.PI + Math.sin(t * 0.65) * 0.58, Math.sin(p.runPhase) * 0.045);
+      brain.scale.setScalar(1.0);
       if (leftLegRef.current && rightLegRef.current) {
         leftLegRef.current.rotation.x = Math.sin(p.runPhase) * 0.72;
         rightLegRef.current.rotation.x = -Math.sin(p.runPhase) * 0.72;
@@ -466,20 +470,76 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
         leftArmRef.current.rotation.x = -Math.sin(p.runPhase) * 0.62;
         rightArmRef.current.rotation.x = Math.sin(p.runPhase) * 0.62;
       }
-      if (ring1Ref.current) ring1Ref.current.rotation.z = t * 1.4;
-      if (ring2Ref.current) ring2Ref.current.rotation.x = t * 1.8;
-      if (orbsRef.current) orbsRef.current.rotation.y = t * 2.2;
+      if (ring1Ref.current) ring1Ref.current.rotation.z = t * 1.1;
       if (shadowRef.current) {
         shadowRef.current.position.set(0, 0.025, 1.5);
-        const ss = 0.75 + spec.scale * 0.65;
-        shadowRef.current.scale.set(ss, ss, 1);
+        shadowRef.current.scale.set(1.2, 1.2, 1);
       }
       return;
     }
 
     if (game.isPaused || game.isGameOver) return;
 
-    // 1. Smooth lateral lane damping
+    // === DRAMATIC SLOW-MOTION CRASH & SPLAT FINALE ===
+    if (game.isCrashing) {
+      root.visible = true;
+      if (!p.splatBurstFired) {
+        p.splatBurstFired = true;
+        // Big dramatic brain-splat droplets & impact sparks!
+        emitParticleBurst({
+          x: p.x,
+          y: Math.max(0.45, p.y + 0.5),
+          z: -0.25,
+          color: '#f472b6',
+          count: 42,
+          speed: 7.5,
+          size: 1.5,
+        });
+        emitParticleBurst({
+          x: p.x,
+          y: Math.max(0.35, p.y + 0.4),
+          z: -0.15,
+          color: '#be123c',
+          count: 28,
+          speed: 6.2,
+          size: 1.25,
+        });
+      }
+
+      // Drop fast to ground if airborne, then pancake flat forward like a cartoon splat!
+      const crashT = Math.min(1, game.crashTimer / 0.55);
+      const splatEase = 1 - Math.pow(1 - crashT, 3);
+      const groundY = THREE.MathUtils.lerp(p.y, 0.03, splatEase);
+      root.position.set(p.x, groundY, -splatEase * 0.28);
+
+      const baseScale = p.smoothBodyScale;
+      pivot.position.y = THREE.MathUtils.lerp(0.1, 0.02, splatEase);
+      pivot.scale.set(
+        baseScale * (1 + splatEase * 0.92),
+        baseScale * Math.max(0.15, 1 - splatEase * 0.85),
+        baseScale * (1 + splatEase * 0.72)
+      );
+      pivot.rotation.set(0.75 * splatEase, Math.sin(game.crashTimer * 6) * 0.12, 0.22 * splatEase);
+      brain.scale.setScalar(1.0);
+
+      if (leftArmRef.current && rightArmRef.current) {
+        leftArmRef.current.rotation.set(-1.35 * splatEase, 0, -0.8 * splatEase);
+        rightArmRef.current.rotation.set(-1.25 * splatEase, 0, 0.85 * splatEase);
+      }
+      if (leftLegRef.current && rightLegRef.current) {
+        leftLegRef.current.rotation.set(1.1 * splatEase, 0, -0.35 * splatEase);
+        rightLegRef.current.rotation.set(0.95 * splatEase, 0, 0.4 * splatEase);
+      }
+      if (shadowRef.current) {
+        shadowRef.current.position.set(p.x, 0.022, -splatEase * 0.2);
+        const ss = Math.max(0.6, baseScale * (1.25 + splatEase * 0.95));
+        shadowRef.current.scale.set(ss, ss * 1.15, 1);
+        (shadowRef.current.material as THREE.MeshBasicMaterial).opacity = 0.72;
+      }
+      return;
+    }
+
+    // 1. Smooth lateral lane damping (snappy even at slow starting speed!)
     const targetX = p.lane * LANE_WIDTH;
     const prevX = p.x;
     p.x = THREE.MathUtils.damp(p.x, targetX, game.isSpecialActive ? 18 : 14, delta);
@@ -528,37 +588,42 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
     p.squashY = THREE.MathUtils.damp(p.squashY, 1, 14, delta);
     p.squashXZ = THREE.MathUtils.damp(p.squashXZ, 1, 14, delta);
 
-    // 6. Running gait cycle scaled by current speed
-    const cadence = (game.speed / 18) * 12.5;
+    // 6. FULL-BODY uniform scale driven by evolution stage AND shrinkPenalty from mistakes!
+    const targetFullScale = Math.max(0.42, spec.scale * (1 - game.shrinkPenalty));
+    p.smoothBodyScale = THREE.MathUtils.damp(p.smoothBodyScale, targetFullScale, 7.5, delta);
+
+    // 7. Running gait cycle scaled by current speed
+    const cadence = (game.speed / 12.2) * 10.5;
     p.runPhase += delta * cadence;
     const isRunning = !p.isJumping && !p.isSliding;
-    const strideBounce = isRunning ? Math.abs(Math.sin(p.runPhase)) * 0.11 : 0;
+    const strideBounce = isRunning ? Math.abs(Math.sin(p.runPhase)) * 0.095 * p.smoothBodyScale : 0;
 
-    // Emit dazzling purpurina glitter trail continuously while Special Boost is active!
+    // Emit shimmering purpurina glitter trail continuously while Special Boost is active!
     if (game.isSpecialActive) {
       p.glitterTrailTimer += delta;
-      if (p.glitterTrailTimer > 0.045) {
+      if (p.glitterTrailTimer > 0.05) {
         p.glitterTrailTimer = 0;
-        emitGlitterBurst(p.x + (Math.random() - 0.5) * 0.65, p.y + 0.5 + Math.random() * 0.9, 0.35, 3);
+        emitGlitterBurst(p.x + (Math.random() - 0.5) * 0.6, p.y + 0.45 + Math.random() * 0.8 * p.smoothBodyScale, 0.3, 3);
       }
     }
 
-    // 7. Apply transforms to character hierarchy
+    // 8. Apply transforms to character hierarchy (uniform full-body scale!)
     root.position.set(p.x, p.y, 0);
 
     const slideActive = p.isSliding && !p.isJumping;
-    const popScale = 1 + Math.sin(p.evolvePop * Math.PI) * 0.24;
+    const popScale = 1 + Math.sin(p.evolvePop * Math.PI) * 0.2;
+    const full = p.smoothBodyScale * popScale;
 
     if (slideActive) {
-      pivot.position.y = 0.04;
-      pivot.scale.set(p.squashXZ * 1.12 * popScale, 0.5 * popScale, p.squashXZ * 1.08 * popScale);
+      pivot.position.y = 0.03;
+      pivot.scale.set(full * p.squashXZ * 1.12, full * 0.5, full * p.squashXZ * 1.08);
       pivot.rotation.set(0.46, 0, p.bankAngle * 0.7);
     } else {
       pivot.position.y = strideBounce;
-      pivot.scale.set(p.squashXZ * popScale, p.squashY * popScale, p.squashXZ * popScale);
-      const forwardLean = p.isJumping ? 0.12 - p.vy * 0.015 : game.isSpecialActive ? 0.28 : 0.18;
+      pivot.scale.set(full * p.squashXZ, full * p.squashY, full * p.squashXZ);
+      const forwardLean = p.isJumping ? 0.12 - p.vy * 0.014 : game.isSpecialActive ? 0.28 : 0.16;
       const stumblePitch = p.hitStumbleTimer > 0 ? Math.sin(p.hitStumbleTimer * 28) * 0.22 : 0;
-      pivot.rotation.set(forwardLean + stumblePitch, 0, p.bankAngle + (isRunning ? Math.sin(p.runPhase) * 0.045 : 0));
+      pivot.rotation.set(forwardLean + stumblePitch, 0, p.bankAngle + (isRunning ? Math.sin(p.runPhase) * 0.04 : 0));
     }
 
     // Articulated leg & arm animation
@@ -573,9 +638,9 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
       rightArmRef.current.rotation.x = slideActive ? -0.6 : -armSwing;
     }
 
-    // Breathing / organic brilliance pulse
-    const breath = 1 + Math.sin(state.clock.elapsedTime * (2.6 + game.stage * 0.4)) * (game.isSpecialActive ? 0.045 : 0.025);
-    brain.scale.setScalar(spec.scale * breath);
+    // Subtle organic breathing pulse (whole body already carries stage scale)
+    const breath = 1 + Math.sin(state.clock.elapsedTime * (2.5 + game.stage * 0.25)) * 0.022;
+    brain.scale.setScalar(breath);
 
     // Invulnerability visibility blink after taking a hit (never blinks during Special)
     if (p.invulnTimer > 0 && !game.isSpecialActive) {
@@ -584,41 +649,28 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
       root.visible = true;
     }
 
-    // Orbiting neural synapse rings & intelligence orbs for Stages 4-7
+    // Subtle neural ring rotation for Stages 6-7 only
     const t = state.clock.elapsedTime;
     if (ring1Ref.current) {
-      ring1Ref.current.rotation.z = t * 2.3;
-      ring1Ref.current.rotation.y = t * 0.8;
-    }
-    if (ring2Ref.current) {
-      ring2Ref.current.rotation.z = -t * 2.8;
-      ring2Ref.current.rotation.x = t * 1.1;
-    }
-    if (ring3Ref.current) {
-      ring3Ref.current.rotation.z = t * 1.9;
-    }
-    if (orbsRef.current) {
-      orbsRef.current.rotation.y = t * 2.6;
-      orbsRef.current.position.y = Math.sin(t * 3.4) * 0.08;
+      ring1Ref.current.rotation.z = t * 1.4;
+      ring1Ref.current.rotation.y = t * 0.5;
     }
     if (specialAuraRef.current) {
-      specialAuraRef.current.rotation.y = t * 4.2;
-      specialAuraRef.current.rotation.x = Math.sin(t * 5) * 0.25;
-      const sc = 1 + Math.sin(t * 10) * 0.08;
-      specialAuraRef.current.scale.setScalar(sc);
+      specialAuraRef.current.rotation.y = t * 3.5;
+      specialAuraRef.current.rotation.z = t * 2.1;
     }
 
-    // Grounded contact shadow always sits flush on track y=0.022
+    // Grounded contact shadow scaled with full body size!
     if (shadowRef.current) {
       const heightFactor = Math.max(0.32, 1 - p.y * 0.24);
-      const ss = (0.72 + spec.scale * 0.65) * heightFactor;
+      const ss = Math.max(0.42, (0.28 + p.smoothBodyScale * 0.95) * heightFactor);
       shadowRef.current.position.set(p.x, 0.022, 0);
       shadowRef.current.scale.set(ss, ss * (slideActive ? 1.35 : 1.0), 1);
-      (shadowRef.current.material as THREE.MeshBasicMaterial).opacity = 0.62 * heightFactor;
+      (shadowRef.current.material as THREE.MeshBasicMaterial).opacity = 0.6 * heightFactor;
     }
 
-    // 8. Export exact dynamic AABB collision bounds to ObstacleManager
-    const standingHeight = Math.max(1.22, Math.min(1.88, legLength + 0.92 * spec.scale));
+    // 9. Export accurate dynamic AABB collision bounds to ObstacleManager
+    const standingHeight = Math.max(1.18, Math.min(1.85, 1.3 * p.smoothBodyScale));
     playerStateRef.current.x = p.x;
     playerStateRef.current.y = p.y;
     playerStateRef.current.lane = p.lane;
@@ -626,8 +678,8 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
     playerStateRef.current.isSliding = slideActive;
     playerStateRef.current.minY = p.y;
     playerStateRef.current.maxY = slideActive ? p.y + 0.72 : p.y + standingHeight;
-    playerStateRef.current.halfW = Math.min(0.54, 0.28 + spec.scale * 0.22);
-    playerStateRef.current.halfD = 0.44;
+    playerStateRef.current.halfW = Math.min(0.52, Math.max(0.24, 0.42 * p.smoothBodyScale));
+    playerStateRef.current.halfD = 0.42;
     playerStateRef.current.invulnTimer = p.invulnTimer;
   });
 
@@ -645,15 +697,15 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
     <>
       <group ref={rootRef} position={[0, 0, 0]}>
         <group ref={bodyPivotRef}>
-          {/* === ANATOMICAL 7-STAGE BRAIN ASSEMBLY === */}
-          <group ref={brainClusterRef} position={[0, brainCenterOffset, 0]} scale={spec.scale}>
+          {/* === ANATOMICAL 7-STAGE BRAIN ASSEMBLY (scaled uniformly with entire body!) === */}
+          <group ref={brainClusterRef} position={[0, BRAIN_CENTER_Y, 0]}>
             {spec.stage === 1 && !previewMode ? (
               /* Stage 1: Tiny cute budding brain — just a few little lobes ("só alguns miolos") */
               <group>
                 {tinyLobes.map((l, idx) => (
                   <mesh key={idx} position={l.pos} scale={l.scale} castShadow receiveShadow>
                     <sphereGeometry args={[0.28, 28, 24]} />
-                    <meshStandardMaterial color={l.color} roughness={0.56} metalness={0.04} />
+                    <meshStandardMaterial color={l.color} roughness={0.58} metalness={0.03} />
                   </mesh>
                 ))}
               </group>
@@ -675,26 +727,24 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
             )}
 
             {/* Sculpted Brainstem connecting down into torso */}
-            <mesh position={[0, -0.44, 0.14]} rotation={[0.32, 0, 0]} scale={spec.brainstemScale} castShadow>
+            <mesh position={[0, -0.42, 0.14]} rotation={[0.32, 0, 0]} scale={Math.max(0.55, spec.brainstemScale)} castShadow>
               <cylinderGeometry args={[0.14, 0.11, 0.34, 24]} />
-              <meshStandardMaterial color="#c995a4" roughness={0.44} />
+              <meshStandardMaterial color="#c995a4" roughness={0.46} />
             </mesh>
 
             {/* Expressive Character Face on Front (-Z) */}
             <group position={[0, -0.02, -0.52]}>
               {[-0.17, 0.17].map((ex, i) => (
                 <group key={i} position={[ex, 0.04, 0]}>
-                  <mesh scale={[1, isLowEnergy ? 0.65 : 1.08, 0.6]}>
+                  <mesh scale={[1, isLowEnergy ? 0.68 : 1.08, 0.6]}>
                     <sphereGeometry args={[0.105, 22, 20]} />
                     <meshStandardMaterial color="#f8fafc" roughness={0.14} />
                   </mesh>
                   <mesh position={[0, isLowEnergy ? -0.015 : 0.0, -0.056]}>
                     <sphereGeometry args={[0.056, 18, 16]} />
                     <meshStandardMaterial
-                      color={isSpecialActive ? '#fde047' : spec.stage >= 5 ? '#38bdf8' : '#1e1b4b'}
-                      emissive={isSpecialActive ? '#f59e0b' : spec.stage >= 5 ? '#38bdf8' : '#000000'}
-                      emissiveIntensity={isSpecialActive ? 1.2 : spec.stage >= 5 ? 0.75 : 0}
-                      roughness={0.1}
+                      color={isSpecialActive ? '#eab308' : spec.stage >= 5 ? '#0284c7' : '#1e1b4b'}
+                      roughness={0.12}
                     />
                   </mesh>
                   <mesh
@@ -708,73 +758,46 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
               ))}
             </group>
 
-            {/* Radiant Neural Rings & Genius Intelligence Crown Orbs (Stages 4-7) */}
+            {/* Single delicate neural ring only at Stages 6-7 (no noisy glow clutter!) */}
             {spec.synapseRings >= 1 && (
               <mesh ref={ring1Ref} rotation={[Math.PI * 0.38, 0, 0]}>
-                <torusGeometry args={[0.78, 0.018, 14, 64]} />
-                <meshBasicMaterial
-                  color={isSpecialActive ? '#fde047' : spec.stage >= 6 ? '#38bdf8' : '#f472b6'}
+                <torusGeometry args={[0.74, 0.012, 12, 64]} />
+                <meshStandardMaterial
+                  color={spec.stage === 7 ? '#eab308' : '#38bdf8'}
                   transparent
-                  opacity={Math.min(1, spec.auraOpacity + 0.32)}
-                  toneMapped={false}
+                  opacity={0.52}
+                  roughness={0.25}
+                  metalness={0.7}
                 />
               </mesh>
-            )}
-            {spec.synapseRings >= 2 && (
-              <mesh ref={ring2Ref} rotation={[-Math.PI * 0.32, Math.PI * 0.22, 0]}>
-                <torusGeometry args={[0.89, 0.016, 14, 64]} />
-                <meshBasicMaterial
-                  color={spec.stage === 7 ? '#fde047' : '#e879f9'}
-                  transparent
-                  opacity={Math.min(1, spec.auraOpacity + 0.22)}
-                  toneMapped={false}
-                />
-              </mesh>
-            )}
-            {spec.synapseRings >= 3 && (
-              <mesh ref={ring3Ref} rotation={[Math.PI / 2, 0, 0]} position={[0, 0.58, 0]}>
-                <torusGeometry args={[0.45, 0.024, 14, 56]} />
-                <meshBasicMaterial color="#fef08a" transparent opacity={0.92} toneMapped={false} />
-              </mesh>
-            )}
-            {spec.synapseRings >= 4 && (
-              <group ref={orbsRef}>
-                {[0, 1, 2, 3, 4].map((i) => {
-                  const a = (i / 5) * Math.PI * 2;
-                  return (
-                    <mesh key={i} position={[Math.cos(a) * 0.94, 0.25 + (i % 2) * 0.22, Math.sin(a) * 0.94]}>
-                      <sphereGeometry args={[0.055, 16, 14]} />
-                      <meshBasicMaterial color={i % 2 === 0 ? '#fef08a' : '#7dd3fc'} toneMapped={false} />
-                    </mesh>
-                  );
-                })}
-              </group>
             )}
 
-            {/* Shimmering Golden Special Boost Force-Field Aura! */}
+            {/* Clean sleek golden rim ring during Special Boost */}
             {isSpecialActive && (
-              <mesh ref={specialAuraRef}>
-                <torusKnotGeometry args={[0.78, 0.032, 84, 12, 2, 3]} />
-                <meshBasicMaterial color="#fef08a" transparent opacity={0.78} toneMapped={false} />
+              <mesh ref={specialAuraRef} rotation={[Math.PI * 0.32, 0, 0]}>
+                <torusGeometry args={[0.8, 0.022, 14, 64]} />
+                <meshStandardMaterial
+                  color="#fde047"
+                  emissive="#f59e0b"
+                  emissiveIntensity={0.7}
+                  roughness={0.2}
+                  metalness={0.8}
+                />
               </mesh>
             )}
 
-            {/* Radiant Self-Glow Lighting Nearby Folds (Stages 4-7 & Special Boost) */}
-            {(spec.stage >= 4 || isSpecialActive) && (
-              <pointLight
-                color={isSpecialActive ? '#fde047' : spec.stage === 7 ? '#fbbf24' : spec.stage === 6 ? '#38bdf8' : '#f472b6'}
-                intensity={isSpecialActive ? 5.5 : 1.0 + (spec.stage - 3) * 0.85}
-                distance={isSpecialActive ? 7.5 : 5.2}
-              />
+            {/* Gentle local accent light ONLY during Special Boost (removed harsh constant aura!) */}
+            {isSpecialActive && (
+              <pointLight color="#fde68a" intensity={1.8} distance={4.5} />
             )}
           </group>
 
-          {/* === ARTICULATED RUNNING ARMS === */}
+          {/* === ARTICULATED RUNNING ARMS (scale down with the whole character!) === */}
           {([-1, 1] as const).map((side) => (
             <group
               key={`arm-${side}`}
               ref={side === -1 ? leftArmRef : rightArmRef}
-              position={[side * (0.28 + spec.scale * 0.26), brainCenterOffset - 0.14 * spec.scale, 0]}
+              position={[side * 0.52, BRAIN_CENTER_Y - 0.16, 0]}
             >
               <mesh position={[0, -0.14, 0]} castShadow>
                 <capsuleGeometry args={[0.056, 0.22, 12, 18]} />
@@ -787,19 +810,19 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
             </group>
           ))}
 
-          {/* === ARTICULATED RUNNING LEGS & DETAILED NIKE SNEAKERS === */}
+          {/* === ARTICULATED RUNNING LEGS & DETAILED NIKE SNEAKERS (scale down with the whole character!) === */}
           {([-1, 1] as const).map((side) => (
             <group
               key={`leg-${side}`}
               ref={side === -1 ? leftLegRef : rightLegRef}
-              position={[side * (0.14 + spec.scale * 0.08), legLength, 0]}
+              position={[side * 0.22, LEG_LENGTH, 0]}
             >
-              <mesh position={[0, -legLength * 0.45, 0]} castShadow>
-                <capsuleGeometry args={[0.068, legLength * 0.55, 12, 18]} />
+              <mesh position={[0, -LEG_LENGTH * 0.44, 0]} castShadow>
+                <capsuleGeometry args={[0.068, LEG_LENGTH * 0.56, 12, 18]} />
                 <meshStandardMaterial color="#9c6a7a" roughness={0.46} />
               </mesh>
               {/* High-Detail Nike Air Sneaker facing -Z forward! */}
-              <group position={[0, -legLength + 0.062, -0.045]}>
+              <group position={[0, -LEG_LENGTH + 0.062, -0.045]}>
                 <NikeSneaker primaryColor={shoePrimary} accentColor={shoeAccent} />
               </group>
             </group>
@@ -810,7 +833,7 @@ export function Player({ playerStateRef, previewMode = false }: PlayerProps) {
       {/* Grounded radial contact shadow flush on the floor */}
       <mesh ref={shadowRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.022, 0]} renderOrder={1}>
         <planeGeometry args={[1.4, 1.4]} />
-        <meshBasicMaterial map={shadowTex} transparent opacity={0.62} depthWrite={false} />
+        <meshBasicMaterial map={shadowTex} transparent opacity={0.6} depthWrite={false} />
       </mesh>
     </>
   );
