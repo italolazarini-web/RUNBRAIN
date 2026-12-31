@@ -1,0 +1,23 @@
+{
+  "name": "Corrida criativa",
+  "short_name": "Corrida criativa",
+  "description": "Hábitos saudáveis expandem sua mente por 7 estágios. Desvie dos obstáculos, colete criativos e mantenha seus CRIVOS altos.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#120d17",
+  "theme_color": "#240a24",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
